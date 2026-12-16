@@ -116,6 +116,11 @@ cargo build --release
 
 # Build Linux release artifact (also works from WSL2 on Windows)
 ./scripts/build-linux.sh
+
+# Nix / NixOS (bundles Wayland, X11, xkbcommon, and GPU runtime RPATHs)
+nix run
+nix build
+nix develop -c cargo run --release
 ```
 
 ---
