@@ -1,6 +1,6 @@
 [package]
 name = "stroka"
-version = "0.2.1"
+version = "0.2.2"
 description = "Stroka · Строка — pure-Rust desktop Cyrillic transliteration pad"
 authors = ["Levi"]
 license = "MIT"

@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-17
+
+### Added
+
+- **Russian Stress Mark (`U+0301`) Support (`src/translit.rs`, `src/editor_bridge.rs`, `src/ui/`):** Added live `^` stress-mark insertion on stressable Russian vowels (intentionally excluding `ё`/`Ё`), `+^` literal escape, lossless `cyrillic_to_latin` / `latin_to_cyrillic` round-tripping, a clickable `^  ´` guide chip, and a virtual-keyboard `´` toggle key.
+- **NixOS Packaging (`flake.nix`):** Added `flake.nix` with runtime library `RPATH` wrapping and development shell support.
+
+### Fixed
+
+- **Login Autostart Validation (`src/autostart.rs`):** Verified that the registered Windows `Run` / Linux `.desktop` `Exec=` executable exists and matches the current binary, respected Windows `StartupApproved\Run` disabled overrides in `is_enabled()`, cleared stale disabled overrides when re-enabling, and stripped `\\?\` verbatim prefixes.
+- **Release Packaging (`scripts/build-linux.sh`, `.github/workflows/release.yml`):** Stripped carriage returns when parsing the crate version and matched all `Stroka*` artifacts when generating `SHA256SUMS.txt`.
+
 ## [0.2.1] - 2026-12-07
 
 ### Added
@@ -54,7 +66,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Verification & Cross-Platform Builds:** Static checks (`tsc`, `eslint`, `stylelint`, `knip`, `rustfmt`, `clippy`), Vitest unit tests, Rust unit/integration tests, 35 Chromium Playwright E2E scenarios, and WSL Linux packaging script (`.deb` and `.AppImage`) alongside Windows NSIS installer builds.
 - **Documentation & Licensing:** English `README.md` with desktop screenshot (`stroka.png`) and `MIT` `LICENSE`.
 
-[Unreleased]: https://github.com/stargate91/Stroka-translit/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/stargate91/Stroka-translit/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/stargate91/Stroka-translit/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/stargate91/Stroka-translit/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/stargate91/Stroka-translit/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/stargate91/Stroka-translit/releases/tag/v0.1.0
