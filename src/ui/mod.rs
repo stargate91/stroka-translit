@@ -73,6 +73,7 @@ pub enum Message {
     FocusEditor,
     EditorAction(text_editor::Action),
     InsertSnippet(String),
+    InsertStressMark,
     VirtualBackspace,
     ToggleShift,
     SetLiveMode(bool),
@@ -298,12 +299,13 @@ fn build_virtual_keyboard<'a>(vm: &ViewModel<'a>) -> Element<'a, Message> {
         ),
         build_vk_key(
             &strings.keyboard.space,
-            5,
+            4,
             true,
             false,
             Message::InsertSnippet(" ".to_owned()),
             pal,
         ),
+        build_vk_key("´", 1, false, false, Message::InsertStressMark, pal,),
         build_vk_key(
             &strings.keyboard.backspace,
             2,

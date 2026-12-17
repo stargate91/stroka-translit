@@ -12,6 +12,7 @@ use iced::{Alignment, Background, Border, Color, Element, Fill, Font, Length, Sh
 use crate::css_color::RgbaColor;
 use crate::i18n::LocaleCode;
 use crate::theme::ThemePalette;
+use crate::translit::STRESS_MARK_STR;
 use crate::ui::{CopyFeedback, Message};
 
 const LOGO_SVG: &[u8] = include_bytes!("../../assets/stroka-logo.svg");
@@ -114,16 +115,22 @@ pub fn chip_button<'a>(
     let muted = to_color(pal.text_muted);
     let primary = to_color(pal.text_primary);
 
+    let (display_cyr, on_press) = if cyr == STRESS_MARK_STR {
+        ("´", Message::InsertStressMark)
+    } else {
+        (cyr, Message::InsertSnippet(cyr.to_owned()))
+    };
+
     button(
         row![
             text(lat).size(11).color(muted).font(Font::MONOSPACE),
-            text(cyr).size(13).color(primary),
+            text(display_cyr).size(13).color(primary),
         ]
         .spacing(5)
         .align_y(Alignment::Center),
     )
     .padding([3, 7])
-    .on_press(Message::InsertSnippet(cyr.to_owned()))
+    .on_press(on_press)
     .style(move |_theme, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {

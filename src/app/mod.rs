@@ -368,6 +368,7 @@ impl StrokaApp {
             | Message::FocusEditor
             | Message::EditorAction(_)
             | Message::InsertSnippet(_)
+            | Message::InsertStressMark
             | Message::VirtualBackspace
             | Message::ConvertToCyrillic
             | Message::ConvertToLatin
@@ -432,6 +433,13 @@ impl StrokaApp {
             }
             Message::InsertSnippet(snippet) => {
                 self.editor.insert_snippet(&snippet);
+                Task::batch([
+                    operation::focus(self.editor_id.clone()),
+                    self.follow_caret_bottom_task(),
+                ])
+            }
+            Message::InsertStressMark => {
+                self.editor.insert_stress_mark();
                 Task::batch([
                     operation::focus(self.editor_id.clone()),
                     self.follow_caret_bottom_task(),

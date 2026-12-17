@@ -11,6 +11,34 @@ pub struct LiveTranslitResult {
     pub cursor_chars: usize,
 }
 
+pub const STRESS_MARK: char = '\u{0301}';
+pub const STRESS_MARK_STR: &str = "\u{0301}";
+
+/// Returns `true` for Russian Cyrillic vowels that take an acute stress mark (excluding `ё`/`Ё`).
+#[must_use]
+pub const fn is_stressable_cyrillic_vowel(ch: char) -> bool {
+    matches!(
+        ch,
+        'а' | 'е'
+            | 'и'
+            | 'о'
+            | 'у'
+            | 'ы'
+            | 'э'
+            | 'ю'
+            | 'я'
+            | 'А'
+            | 'Е'
+            | 'И'
+            | 'О'
+            | 'У'
+            | 'Ы'
+            | 'Э'
+            | 'Ю'
+            | 'Я'
+    )
+}
+
 #[derive(Clone, Copy)]
 pub struct MappingHint {
     pub lat: &'static str,
@@ -75,6 +103,10 @@ pub const MAPPING_HINTS: &[MappingHint] = &[
     MappingHint {
         lat: "ja / ya / q",
         cyr: "я",
+    },
+    MappingHint {
+        lat: "^",
+        cyr: STRESS_MARK_STR,
     },
 ];
 
@@ -767,6 +799,23 @@ fn suffix_rules_for(ch: char) -> Option<&'static [SuffixRule]> {
 }
 
 fn step_char(acc: &mut String, ch: char) {
+    if ch == '^' {
+        let mut rev = acc.chars().rev();
+        if rev.next() == Some('+') && rev.next().is_some_and(is_stressable_cyrillic_vowel) {
+            acc.pop();
+            acc.push('^');
+        } else if acc
+            .chars()
+            .next_back()
+            .is_some_and(is_stressable_cyrillic_vowel)
+        {
+            acc.push(STRESS_MARK);
+        } else {
+            acc.push('^');
+        }
+        return;
+    }
+
     let Some(rules) = suffix_rules_for(ch) else {
         acc.push(ch);
         return;
@@ -887,6 +936,7 @@ fn cyr_char_to_lat(ch: char) -> Option<&'static str> {
         'Ю' => Some("Ju"),
         'я' => Some("ja"),
         'Я' => Some("Ja"),
+        STRESS_MARK => Some("^"),
         _ => None,
     }
 }
@@ -1054,5 +1104,35 @@ mod tests {
         );
         assert_eq!(latin_to_cyrillic(&lat), cyr);
         assert_eq!(latin_to_cyrillic("w q x ex eh"), "щ я х ех ех");
+    }
+
+    #[test]
+    fn supports_stress_mark_on_vowels_except_yo() {
+        assert_eq!(type_sequence("prive^t"), "приве\u{0301}т");
+        assert_eq!(
+            type_sequence("za^mok zamo^k"),
+            "за\u{0301}мок замо\u{0301}к"
+        );
+        assert_eq!(
+            type_sequence("ja^ ju^ je^ y^"),
+            "я\u{0301} ю\u{0301} э\u{0301} ы\u{0301}"
+        );
+        assert_eq!(type_sequence("A^ E^ I^ O^ U^ Y^ Je^ Ju^ Ja^"), "А\u{0301} Е\u{0301} И\u{0301} О\u{0301} У\u{0301} Ы\u{0301} Э\u{0301} Ю\u{0301} Я\u{0301}");
+        // ё / Ё and non-vowels never receive combining acute
+        assert_eq!(type_sequence("jo^ Jo^ ö^"), "ё^ Ё^ ё^");
+        assert_eq!(type_sequence("t^ a+^ ^ ^^"), "т^ а^ ^ ^^");
+        assert_eq!(type_sequence("a^^"), "а\u{0301}^");
+
+        // live_char_patch matches full transliteration
+        let (back, rep) = live_char_patch("приве", '^');
+        assert_eq!((back, rep.as_str()), (0, "\u{0301}"));
+        let (back_esc, rep_esc) = live_char_patch("а+", '^');
+        assert_eq!((back_esc, rep_esc.as_str()), (1, "^"));
+
+        // Lossless round-trip with stress marks
+        let stressed = "За\u{0301}мок и замо\u{0301}к, я\u{0301}блоко, ещё";
+        let lat = cyrillic_to_latin(stressed);
+        assert_eq!(lat, "Za^mok i zamo^k, ja^bloko, eshhjo");
+        assert_eq!(latin_to_cyrillic(&lat), stressed);
     }
 }

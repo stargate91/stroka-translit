@@ -6,7 +6,10 @@ use std::sync::Arc;
 use iced::widget::text_editor::{self, Cursor, Position};
 
 use crate::history::{EditorHistory, EditorSnapshot, UserInputKind};
-use crate::translit::{cyrillic_to_latin, latin_to_cyrillic, live_char_patch};
+use crate::translit::{
+    cyrillic_to_latin, is_stressable_cyrillic_vowel, latin_to_cyrillic, live_char_patch,
+    STRESS_MARK, STRESS_MARK_STR,
+};
 
 /// Encapsulates the editor buffer, Undo/Redo stack, and `Undo clear` flag
 /// independently of the `iced` window/tray lifecycle.
@@ -318,6 +321,36 @@ impl EditorState {
 
         let next_cursor = start + snippet.chars().count();
         self.commit_programmatic(next, next_cursor, false);
+    }
+
+    /// Toggles a combining Russian stress mark (`U+0301`) on the vowel immediately preceding the caret.
+    ///
+    /// Does nothing when a range is selected, when the buffer is empty before the caret,
+    /// or when the preceding character is not a stressable vowel (e.g. consonants or `ё`/`Ё`).
+    pub fn insert_stress_mark(&mut self) {
+        let (sel_start, sel_end) = capture_selection_range(&self.content);
+        if sel_start != sel_end || sel_start == 0 {
+            return;
+        }
+        let pos = sel_start.min(self.char_count);
+        let byte_pos = char_offset_to_bytes(&self.prev_text, pos);
+        let Some(prev_ch) = self.prev_text[..byte_pos].chars().next_back() else {
+            return;
+        };
+
+        if prev_ch == STRESS_MARK {
+            let cut_byte = byte_pos - STRESS_MARK.len_utf8();
+            let mut next = String::with_capacity(self.prev_text.len() - STRESS_MARK.len_utf8());
+            next.push_str(&self.prev_text[..cut_byte]);
+            next.push_str(&self.prev_text[byte_pos..]);
+            self.commit_programmatic(next, pos - 1, false);
+        } else if is_stressable_cyrillic_vowel(prev_ch) {
+            let mut next = String::with_capacity(self.prev_text.len() + STRESS_MARK_STR.len());
+            next.push_str(&self.prev_text[..byte_pos]);
+            next.push_str(STRESS_MARK_STR);
+            next.push_str(&self.prev_text[byte_pos..]);
+            self.commit_programmatic(next, pos + 1, false);
+        }
     }
 
     /// Removes the active selection or the character immediately preceding the caret.

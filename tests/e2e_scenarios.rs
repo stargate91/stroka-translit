@@ -1220,3 +1220,46 @@ fn s00_prefs_disk_roundtrip_helper_sanity() -> TestResult {
     assert_eq!(load_prefs_from_path(&path), custom);
     Ok(())
 }
+
+#[test]
+fn s45_stress_mark_typing_vk_toggle_backspace_and_roundtrip() {
+    let mut app = new_app();
+    type_live(&mut app, "prive^t");
+    assert_eq!(app.editor().text(), "приве\u{0301}т");
+    assert_eq!(
+        app.editor().content().text().trim_end_matches('\n'),
+        "приве\u{0301}т"
+    );
+
+    let _ = app.update(Message::ConvertToLatin);
+    assert_eq!(app.editor().text(), "prive^t");
+    let _ = app.update(Message::ConvertToCyrillic);
+    assert_eq!(app.editor().text(), "приве\u{0301}т");
+
+    // Caret after `т` (consonant): InsertStressMark is a no-op
+    let _ = app.update(Message::InsertStressMark);
+    assert_eq!(app.editor().text(), "приве\u{0301}т");
+
+    // Caret after `е́`: InsertStressMark toggles off, then toggles back on
+    let _ = app.update(Message::EditorAction(Action::Move(Motion::Left)));
+    let _ = app.update(Message::InsertStressMark);
+    assert_eq!(app.editor().text(), "привет");
+    let _ = app.update(Message::InsertStressMark);
+    assert_eq!(app.editor().text(), "приве\u{0301}т");
+
+    // Backspace immediately after combining acute keeps prev_text & content in sync
+    let _ = app.update(Message::EditorAction(Action::Edit(Edit::Backspace)));
+    assert_eq!(
+        app.editor().text(),
+        app.editor().content().text().trim_end_matches('\n')
+    );
+
+    // `ё` never receives stress mark via typing or InsertStressMark
+    let _ = app.update(Message::ClearEditor);
+    type_live(&mut app, "jo");
+    assert_eq!(app.editor().text(), "ё");
+    let _ = app.update(Message::InsertStressMark);
+    assert_eq!(app.editor().text(), "ё");
+    type_live(&mut app, "^");
+    assert_eq!(app.editor().text(), "ё^");
+}
