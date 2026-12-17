@@ -173,6 +173,9 @@ pub async fn set_enabled_async(enable: bool) -> Result<bool, String> {
 #[cfg(target_os = "windows")]
 const WIN_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(target_os = "windows")]
+const WIN_STARTUP_APPROVED_KEY: &str =
+    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+#[cfg(target_os = "windows")]
 const WIN_VALUE_NAME: &str = "Stroka";
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -192,7 +195,85 @@ where
 /// Formats the Windows `Run` registry value with quoted executable path and `--minimized`.
 #[must_use]
 pub fn format_windows_run_value(exe: &Path) -> String {
-    format!("\"{}\" {MINIMIZED_ARG}", exe.display())
+    let cleaned = strip_verbatim_prefix(exe);
+    format!("\"{}\" {MINIMIZED_ARG}", cleaned.display())
+}
+
+fn strip_verbatim_prefix(path: &Path) -> &Path {
+    path.to_str()
+        .and_then(|s| s.strip_prefix(r"\\?\"))
+        .map_or(path, Path::new)
+}
+
+fn paths_match(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| -> String {
+        let resolved = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let stripped = strip_verbatim_prefix(&resolved);
+        let text = stripped.to_string_lossy();
+        if cfg!(target_os = "windows") {
+            text.to_ascii_lowercase()
+        } else {
+            text.into_owned()
+        }
+    };
+    norm(a) == norm(b)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn extract_reg_value_data<'a>(reg_stdout: &'a str, value_name: &str) -> Option<(&'a str, &'a str)> {
+    for line in reg_stdout.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix(value_name) else {
+            continue;
+        };
+        if !rest.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let after_name = rest.trim_start();
+        let mut parts = after_name.splitn(2, char::is_whitespace);
+        let val_type = parts.next()?.trim();
+        let data = parts.next()?.trim();
+        return Some((val_type, data));
+    }
+    None
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn parse_windows_run_exe(reg_stdout: &str) -> Option<std::path::PathBuf> {
+    let (val_type, data) = extract_reg_value_data(reg_stdout, "Stroka")?;
+    if !val_type.eq_ignore_ascii_case("REG_SZ") && !val_type.eq_ignore_ascii_case("REG_EXPAND_SZ") {
+        return None;
+    }
+    let exe_str = if let Some(after_open_quote) = data.strip_prefix('"') {
+        after_open_quote.split('"').next()?
+    } else {
+        data.split_whitespace().next()?
+    };
+    let exe_str = exe_str.trim();
+    if exe_str.is_empty() {
+        None
+    } else {
+        Some(std::path::PathBuf::from(exe_str))
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn is_windows_startup_approved_disabled(reg_stdout: &str) -> bool {
+    let Some((val_type, data)) = extract_reg_value_data(reg_stdout, "Stroka") else {
+        return false;
+    };
+    if !val_type.eq_ignore_ascii_case("REG_BINARY") {
+        return false;
+    }
+    let hex_prefix: String = data
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .take(2)
+        .collect();
+    if hex_prefix.len() < 2 {
+        return false;
+    }
+    u8::from_str_radix(&hex_prefix, 16).is_ok_and(|first_byte| (first_byte & 0x01) != 0)
 }
 
 /// Formats an XDG autostart `.desktop` entry launching `exe` silently in tray mode.
@@ -225,41 +306,98 @@ fn silent_reg_command() -> std::process::Command {
     cmd
 }
 
-/// Queries the OS autostart configuration to report whether Stroka is currently registered.
+/// Queries the OS autostart configuration to report whether Stroka is currently registered
+/// for this executable and not disabled by the OS.
 #[must_use]
 pub fn is_enabled() -> bool {
     #[cfg(target_os = "windows")]
     {
-        match silent_reg_command()
+        let out = match silent_reg_command()
             .args(["query", WIN_RUN_KEY, "/v", WIN_VALUE_NAME])
             .output()
         {
-            Ok(out) => out.status.success(),
+            Ok(out) => out,
             Err(err) => {
                 logger::warn(
                     "autostart",
                     &format!("failed to query Windows Run registry key: {err}"),
                 );
-                false
+                return false;
+            }
+        };
+        if !out.status.success() {
+            return false;
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let Some(registered_exe) = parse_windows_run_exe(&stdout) else {
+            logger::debug(
+                "autostart",
+                "Windows Run entry present but could not parse executable path",
+            );
+            return false;
+        };
+        if !registered_exe.is_file() {
+            logger::debug(
+                "autostart",
+                &format!(
+                    "Ignoring stale Windows Run autostart entry (missing file: {})",
+                    registered_exe.display()
+                ),
+            );
+            return false;
+        }
+        let Ok(current_exe) = std::env::current_exe() else {
+            return false;
+        };
+        if !paths_match(&registered_exe, &current_exe) {
+            logger::debug(
+                "autostart",
+                &format!(
+                    "Windows Run autostart points to a different executable: {}",
+                    registered_exe.display()
+                ),
+            );
+            return false;
+        }
+        if let Ok(approved_out) = silent_reg_command()
+            .args(["query", WIN_STARTUP_APPROVED_KEY, "/v", WIN_VALUE_NAME])
+            .output()
+        {
+            if approved_out.status.success() {
+                let approved_stdout = String::from_utf8_lossy(&approved_out.stdout);
+                if is_windows_startup_approved_disabled(&approved_stdout) {
+                    logger::debug(
+                        "autostart",
+                        "Windows Run autostart entry is disabled in StartupApproved",
+                    );
+                    return false;
+                }
             }
         }
+        true
     }
     #[cfg(not(target_os = "windows"))]
     {
         let Some(path) = linux_desktop_path() else {
             return false;
         };
-        match std::fs::read_to_string(&path) {
-            Ok(raw) => is_desktop_entry_active(&raw),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return false,
             Err(err) => {
                 logger::warn(
                     "autostart",
                     &format!("failed to read {}: {err}", path.display()),
                 );
-                false
+                return false;
             }
-        }
+        };
+        let Ok(current_exe) = std::env::current_exe() else {
+            return is_desktop_entry_active(&raw);
+        };
+        let expected_exe =
+            resolve_linux_autostart_exe(std::env::var_os("APPIMAGE").as_deref(), current_exe);
+        is_desktop_entry_active_for(&raw, &expected_exe)
     }
 }
 
@@ -293,14 +431,30 @@ pub fn set_enabled(enable: bool) -> Result<(), String> {
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 return Err(format!("reg add failed: {}", stderr.trim()));
             }
-        } else if is_enabled() {
-            let output = silent_reg_command()
-                .args(["delete", WIN_RUN_KEY, "/v", WIN_VALUE_NAME, "/f"])
+            // Clear any prior Task Manager / Settings "Disabled" override so Windows actually runs it.
+            let _ = silent_reg_command()
+                .args([
+                    "delete",
+                    WIN_STARTUP_APPROVED_KEY,
+                    "/v",
+                    WIN_VALUE_NAME,
+                    "/f",
+                ])
+                .output();
+        } else {
+            let exists = silent_reg_command()
+                .args(["query", WIN_RUN_KEY, "/v", WIN_VALUE_NAME])
                 .output()
-                .map_err(|err| format!("failed to run reg delete: {err}"))?;
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(format!("reg delete failed: {}", stderr.trim()));
+                .is_ok_and(|out| out.status.success());
+            if exists {
+                let output = silent_reg_command()
+                    .args(["delete", WIN_RUN_KEY, "/v", WIN_VALUE_NAME, "/f"])
+                    .output()
+                    .map_err(|err| format!("failed to run reg delete: {err}"))?;
+                if !output.status.success() {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    return Err(format!("reg delete failed: {}", stderr.trim()));
+                }
             }
         }
         Ok(())
@@ -340,20 +494,47 @@ fn resolve_linux_autostart_exe(
 }
 
 #[cfg(any(not(target_os = "windows"), test))]
+fn parse_linux_desktop_exec(raw: &str) -> Option<std::path::PathBuf> {
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(cmd) = trimmed.strip_prefix("Exec=") {
+            let cmd = cmd.trim();
+            let exe_str = if let Some(after_quote) = cmd.strip_prefix('"') {
+                after_quote.split('"').next()?
+            } else {
+                cmd.split_whitespace().next()?
+            };
+            if !exe_str.is_empty() {
+                return Some(std::path::PathBuf::from(exe_str));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(any(not(target_os = "windows"), test))]
 fn is_desktop_entry_active(raw: &str) -> bool {
     let mut disabled = false;
-    let mut has_exec = false;
     for line in raw.lines() {
         let trimmed = line.trim();
         if trimmed.eq_ignore_ascii_case("Hidden=true")
             || trimmed.eq_ignore_ascii_case("X-GNOME-Autostart-enabled=false")
         {
             disabled = true;
-        } else if trimmed.starts_with("Exec=") {
-            has_exec = true;
         }
     }
-    has_exec && !disabled
+    !disabled && parse_linux_desktop_exec(raw).is_some()
+}
+
+#[cfg(any(not(target_os = "windows"), test))]
+fn is_desktop_entry_active_for(raw: &str, expected_exe: &Path) -> bool {
+    if !is_desktop_entry_active(raw) {
+        return false;
+    }
+    let Some(exec_exe) = parse_linux_desktop_exec(raw) else {
+        return false;
+    };
+    exec_exe.is_file() && paths_match(&exec_exe, expected_exe)
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -466,5 +647,56 @@ mod tests {
         coord.finish_toggle(Ok(false));
         assert!(!coord.is_pending());
         assert!(!coord.is_enabled());
+    }
+
+    #[test]
+    fn parses_windows_run_entry_and_startup_approved_state() {
+        let sample = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    Stroka    REG_SZ    \"C:\\Users\\Levi\\Desktop\\Stroka.exe\" --minimized\r\n\r\n";
+        assert_eq!(
+            parse_windows_run_exe(sample).as_deref(),
+            Some(Path::new(r"C:\Users\Levi\Desktop\Stroka.exe"))
+        );
+
+        let unquoted = "    Stroka    REG_EXPAND_SZ    C:\\Stroka\\stroka.exe --minimized\n";
+        assert_eq!(
+            parse_windows_run_exe(unquoted).as_deref(),
+            Some(Path::new(r"C:\Stroka\stroka.exe"))
+        );
+        assert_eq!(
+            parse_windows_run_exe("    Other    REG_SZ    foo.exe"),
+            None
+        );
+
+        let disabled = "    Stroka    REG_BINARY    030000005AD903F457F5DC01\n";
+        let enabled_02 = "    Stroka    REG_BINARY    020000000000000000000000\n";
+        let enabled_06 = "    Stroka    REG_BINARY    060000000000000000000000\n";
+        assert!(is_windows_startup_approved_disabled(disabled));
+        assert!(!is_windows_startup_approved_disabled(enabled_02));
+        assert!(!is_windows_startup_approved_disabled(enabled_06));
+        assert!(!is_windows_startup_approved_disabled(""));
+    }
+
+    #[test]
+    fn matches_paths_across_verbatim_prefix_and_validates_linux_exec_target() {
+        assert!(paths_match(
+            Path::new(r"\\?\E:\projects\repos\stroka\Cargo.toml"),
+            Path::new(r"E:\projects\repos\stroka\Cargo.toml"),
+        ));
+        if cfg!(target_os = "windows") {
+            assert!(paths_match(
+                Path::new(r"e:\projects\repos\stroka\Cargo.toml"),
+                Path::new(r"E:\PROJECTS\REPOS\STROKA\Cargo.toml"),
+            ));
+        }
+
+        let self_exe = std::env::current_exe().ok();
+        if let Some(exe) = self_exe {
+            let entry = format_linux_desktop_entry(&exe);
+            assert!(is_desktop_entry_active_for(&entry, &exe));
+            assert!(!is_desktop_entry_active_for(
+                &entry,
+                Path::new("/nonexistent/stroka")
+            ));
+        }
     }
 }
